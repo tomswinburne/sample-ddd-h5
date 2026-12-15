@@ -1,76 +1,61 @@
-# Continue every stored snapshot
+# Restart provenance
 
-The project target is operational continuation in the generating code. A graph of
-nodes and segments is not always the complete simulator state. Preserve internal
-integrator history, accumulated plastic deformation, stress/loading-controller
-state, time/step, stochastic state, topology information and other solver-owned
-state needed by that particular version.
+The project's goal is that every stored snapshot can be continued in the exact code that
+produced it. Format 0.2.0 records the code, build and environment each job ran with,
+and a content hash of every frame. It doesn't yet record native checkpoints or evidence
+that a continuation was run. The current gate therefore checks what the file *can*
+show, which is restart provenance.
 
-## Initial acceptance profile
+## The `--require-restart` gate
 
-1. Include the common analysis representation for every frame.
-2. Include the generating simulator's native checkpoint for every frame, byte for
-   byte, with a SHA-256 hash. Include every member of multi-file checkpoints.
-3. Supply a complete source archive, original repository and full commit, all
-   recursive submodule commits and source, and any local/untracked changes that
-   affect execution. A top-level commit alone does not identify a dirty build.
-   `software.submodules` may explicitly be `{"status":"none"}` if none exist;
-   otherwise it maps repository/path to revision. Unknown is not the same as none.
-4. Include environment/build instructions and dependency versions. Document the
-   compiler, flags, precision, CPU/GPU backend, driver/runtime, thread/rank counts,
-   hardware and deterministic/nondeterministic settings. Archive supporting code
-   within its applicable redistribution terms.
-5. Include a launch recipe and configuration that load that frame, retain its
-   physical state, and advance beyond its saved time. Explicitly describe changes
-   to stop conditions, paths or output directories. Avoid machine-specific paths
-   in the portable recipe; preserve original scripts separately for provenance.
-6. Supply a continuation report for **every** stored frame. A successful load alone
-   is not sufficient. Record an advance, its environment, checks, tolerances and
-   results, and compare with a reference continuation where available.
+`python ddd_h5.py validate --require-restart FILE` adds these checks for **every**
+`jobs/job_<N>`. Each failure is reported in `restart_gaps`, and the file is then invalid.
 
-Shared environment and recipe assets need not be duplicated across frames.
-Preserve checkpoint/source bytes within the HDF5 file for this first profile.
-Future profiles may support immutable externally archived assets or tested
-lossless exporters; the current validator intentionally does not accept those yet.
+1. **Inputs**: `inputs/prms/` and a driver script (`*_py`) are embedded.
+2. **Source code**: `provenance/` has at least one repository. Each repository and
+   each of its submodules (recursively) has:
+   - a full commit identifier (40 or 64 hex digits; a short hash isn't enough);
+   - a boolean `dirty` flag;
+   - a `diff` dataset with `git diff HEAD` when `dirty` is true, so that a modified
+     working tree can be rebuilt;
+   - no `error` attr (the record failed).
+3. **Environment**: `environment/host` and `environment/build` exist and contain more than
+   an `error` attr. `build` holds the compilers, build type, Kokkos/backend options and
+   the Python extension used. `host` holds the machine, CPU and GPUs.
 
-## Per-frame metadata
+`runtime/` (threads, modules) and `slurm/` are read and shown but not gated.
 
-`restart["20"]` identifies snapshot step 20 and contains:
+## What passing does and doesn't show
 
-- `format`: native checkpoint format and version, including archive layout if any.
-- `checkpoint`: embedded payload reference and SHA-256.
-- `working_directory`: directory relative to the extracted restart assets.
-- `argv`: array of command arguments, with paths relative to that working directory.
-- `expected_start_time`: matches the snapshot's physical simulation time.
-- `verification`: status, procedure, acceptance criteria, environment,
-  result summary and an embedded report payload reference.
+Passing shows that the file names the code version, local modifications, build options,
+hardware and inputs of every job, and that each snapshot's content matches its
+`snapshot_id`. It does **not** show that any snapshot has been continued, that a
+continuation reproduces the original trajectory, or that the physics is right.
 
-Describe how HDF5 payloads are extracted to the recipe's file paths in the recipe
-bundle. Never depend on the submitter's local working directory. The validator
-does not execute commands or extract archives automatically.
+These are not recorded in format 0.2.0 and are not gated:
 
-## What a report establishes
+- **Native checkpoints.** The frames hold the ExaDiS restart header, integrator block and
+  network. DDJB `tools/scripts/h5/h5_to_restart.py` rebuilds a `.exadis` restart file from
+  them, and that file hashes to the stored `snapshot_id`. The original checkpoint bytes are not
+  stored separately.
+- **Continuation verification**: a record that a frame was loaded and advanced, with its
+  environment, tolerances and result.
+- **Untracked files**: `provenance/<repo>@untracked` lists them, but their contents are not
+  stored.
+- **Descriptive metadata**: `/about` title, license and contributors are checked for form,
+  but are not required.
 
-Record that the native checkpoint and common frame agree in physical network,
-cell, time, loading state and other exported quantities, using specified tolerances.
-Record that the continuation advances and that expected boundary/loading settings
-are retained. State whether the evidence establishes bitwise, tolerance-based, or
-statistical agreement. Chaotic trajectories, parallel reductions and stochastic
-events mean exact matching must be demonstrated rather than assumed.
+[FUTURE.md](FUTURE.md) lists candidate profiles that would gate these.
 
-The included audit can check that evidence exists, hashes match and a `passed`
-status is declared. It cannot establish that an arbitrary report is truthful or
-physically adequate. Independent review/reproduction is part of upload acceptance.
+## Reading and reproducing a snapshot
 
-## Status of the seed example
+- `Run.snapshot(step)` returns the header, integrator, nodes and segments.
+- `Run.prms(job)`, `Run.input_text(job, name)`, `Run.provenance(job)` and
+  `Run.environment(job)` give each job's inputs and how it ran.
+- To continue a frame in ExaDiS, extract it with DDJB `h5_to_restart.py` and run the
+  embedded driver with `initial_condition.method = "from_restart"`. Neither this
+  repository nor its validator executes anything.
 
-The original HDF5 has a driver with `from_restart`, calls `read_restart`, and passes
-the returned restart object to `SimulateNetworkPerf`. The network groups include
-fields such as integrator name and next substep sizes. It also records an OpenDiS
-working-tree commit, but not a verified remote/submodule/build identity.
-
-The seed does not contain native `.exadis` checkpoint bytes, a complete source or
-environment bundle, or executed continuation reports. Reconstructing checkpoints
-from these fields may be possible; completeness must be established against the
-actual producing code before adopting an exporter. No restart command has been
-invented and no continuation experiment has been run for this sample.
+Chaotic dynamics, parallel reductions and stochastic events mean a continuation may not
+match the original bit for bit. Any future verification record must say whether
+agreement is bitwise, within a tolerance, or statistical.

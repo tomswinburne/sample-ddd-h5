@@ -1,25 +1,25 @@
 # DDD community data — starter proposal
 
-A draft common HDF5 format for discrete dislocation dynamics, with a small
-reference reader and a restart-metadata audit. The intended community resource
-accepts uploads only when **every stored snapshot can be continued in the exact
-simulation code that produced it**.
+A common HDF5 format for discrete dislocation dynamics, with a small reference reader,
+a validator and a restart-provenance check. The intended community resource accepts
+uploads only when **every stored snapshot can be continued in the exact simulation code
+that produced it**.
 
-This is a discussion seed, not an adopted community standard. The example is
-readable and structurally checked, but **not yet demonstrated restartable**.
-Schema version: `0.1.0-draft`; expect changes before the first stable release.
+This is a discussion seed, not an adopted community standard. Format version: `0.2.0`,
+the packed-simulation layout of DislocationDynamicsJonBlack (DDJB) `ddtools`, recorded in
+each file as `about/format_version`. Expect changes before a stable release.
 
 ## Included
 
-- `examples/loops_mixed_Rz167-edir001-first5.h5`: under 10 MB, with steps
-  0, 10, 20, 30 and 40; complete networks at each step; original inputs,
-  initial configuration, metadata, and full original run log. Global and timing
-  readouts are trimmed through step 40.
-- `examples/manifest.json`: a readable copy of `/provenance/manifest_json`.
-  Unknown facts are `null`, not inferred. The manifest inside HDF5 is authoritative.
-- `ddd_h5.py`: NumPy/h5py reader and draft structural/restart-metadata checks.
-- [Format proposal](docs/FORMAT.md), [restart requirements](docs/RESTART.md),
-  and [contribution procedure](CONTRIBUTING.md).
+- `examples/sparse_uniaxial.h5` (2 MB): an OpenDiS/ExaDiS run of uniaxial tension
+  (strain direction [1 2 3], strain rate 100/s, up to 0.01% strain) of sparse dislocation loops in FCC Cu,
+  started from step 1000 of a relaxation sim (`jobs/parent`; that file isn't included).
+  It holds 101 complete network snapshots (steps 0 to 1000, every 10 steps), the stress–strain–density table,
+  the timer, the embedded inputs, driver and job log, and the code commits, build and machine
+  of the run. It is stored exactly as DDJB packed it.
+- `ddd_h5.py`: NumPy/h5py reader and validator.
+- [Format](docs/FORMAT.md), [restart provenance](docs/RESTART.md),
+  [possible future additions](docs/FUTURE.md) and [contribution procedure](CONTRIBUTING.md).
 
 ## Try it
 
@@ -29,46 +29,47 @@ Python 3.10 or later:
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python ddd_h5.py inspect examples/loops_mixed_Rz167-edir001-first5.h5
-python ddd_h5.py validate examples/loops_mixed_Rz167-edir001-first5.h5
+python ddd_h5.py inspect examples/sparse_uniaxial.h5
+python ddd_h5.py validate examples/sparse_uniaxial.h5
 python -m unittest discover -s tests -v
 ```
 
-Read one frame without loading the entire trajectory:
+Read one frame without loading the whole trajectory:
 
 ```python
 from ddd_h5 import Run
 
-with Run("examples/loops_mixed_Rz167-edir001-first5.h5") as run:
-    print(run.steps)  # numerical order, not alphabetical HDF5 key order
-    frame = run.snapshot(20)
-    positions = frame["nodes"]["position"]
+with Run("examples/sparse_uniaxial.h5") as run:
+    print(run.steps)                    # from snapshots/index, in step order
+    frame = run.snapshot(500)
+    positions = frame["nodes"]["position"]          # units: run.units("snapshots")
     endpoints = frame["segments"][["node1_id", "node2_id"]]
     burgers = frame["segments"]["burgers_vector"]
-    time = frame["metadata"]["tottime"]
-    provenance = run.manifest
+    time = frame["header"]["tottime"]
+    table = run.readouts()["raw_table"]  # resumed jobs' repeated rows dropped
+    prms = run.prms(0)                   # job 0's parameters
+    commits = run.provenance(0)          # repos, commits, dirty flags, diffs
+    about = run.about()                  # title, summary, contributors, notes
 ```
 
-The reader preserves source values and units; it does not silently convert units.
-Endpoint values are node IDs, not necessarily row indices. It never executes
-embedded input scripts or continuation instructions.
+The reader keeps source values and units and doesn't convert units. Endpoint
+values are node IDs, not row indices. It never executes embedded scripts.
+Files in older layouts (no `/about`) raise `OldFormatError`. Upgrade them with DDJB
+`tools/scripts/h5/maint/upgrade_h5.py`.
 
-## Restart acceptance
+## Restart provenance
 
 ```sh
-python ddd_h5.py validate --require-restart examples/loops_mixed_Rz167-edir001-first5.h5
+python ddd_h5.py validate --require-restart examples/sparse_uniaxial.h5
 ```
 
-This command **currently exits with status 1**, deliberately: the supplied legacy
-sample lacks native checkpoints, fully pinned source/build information, explicit
-physical conventions, and continuation verification evidence. Its input driver
-already has a restart pathway, but that alone is not proof that the saved HDF5
-state can resume the simulation. Do not use the sample's `example_incomplete`
-status for production uploads.
+This adds a check that every job records its inputs, driver, full code commits (with a
+diff for any modified working tree, including submodules), and its build and host
+environment. The example passes. Passing doesn't mean a snapshot has been continued:
+format 0.2.0 has no place yet for native checkpoints or continuation reports. See
+[RESTART.md](docs/RESTART.md) for what is and isn't checked.
 
-The validator checks metadata and embedded checksums. It does not execute the
-simulation, independently verify a claimed successful restart, or certify physical
-correctness. Review and reproduce the contributed continuation test separately.
+The validator never executes the simulation or certifies physical correctness.
 
 ## Repository and dataset roles
 
@@ -77,12 +78,9 @@ issues and this small fixture. Store production trajectories on Hugging Face.
 Pin each dataset release to a format version and reader/converter commit. Archive
 release versions of code and documentation with Zenodo when ready to publish.
 
-Before a major upload, convert and review one run from the next contributing code.
-Resolve physical conventions and prove continuation at every retained frame.
-
 ## Rights and publication
 
-Code and data licenses have not yet been selected by the contributors. No blanket
-license is assigned to the supplied data or embedded scripts by this draft.
-Resolve code and data licensing separately before a public community release.
-The example preserves original job logs and paths for provenance.
+Code and data licenses have not been chosen yet. The example's `/about` has no
+`license`, and this draft assigns no blanket license to the data or embedded scripts.
+Choose code and data licenses separately before a public community release. The example
+keeps the original job log, machine names and paths for provenance.
